@@ -1,248 +1,274 @@
+"""
+VLA-Driven Manim Overlay System
+See ARCHITECTURE.md for full design
+
+Main Components:
+- Main Thread: Camera (60 FPS) + Display
+- Manim Thread: Render visualizations (async)
+- VLA Thread: Process frames → generate commands (every few seconds)
+"""
 import cv2
 import numpy as np
-from manimlib import Scene, Circle, Square, Text, BLUE, RED, WHITE, UP
-import tempfile
-import os
+from manimlib import Scene, Circle, Square, Text, BLUE, RED, GREEN, WHITE, UP
 import threading
+import queue
+import time
 
 
-class RealtimeManimScene(Scene):
-    """A Manim scene for real-time rendering"""
+class DynamicManimScene(Scene):
+    """Manim scene that responds to VLA commands via queue"""
+
+    def __init__(self, command_queue, **kwargs):
+        self.command_queue = command_queue
+        self.current_diagram = None
+        self.time_val = 0
+        super().__init__(**kwargs)
 
     def construct(self):
-        # Create animated shapes
-        self.circle = Circle(color=BLUE, fill_opacity=0.7)
-        self.circle.scale(1.5)
+        # Status text
+        self.status_text = Text("Waiting for VLA...", font_size=36, color=WHITE)
+        self.status_text.to_edge(UP)
+        self.add(self.status_text)
 
-        self.square = Square(color=RED, fill_opacity=0.6)
-        self.square.scale(0.8)
-        self.square.shift(2 * np.array([np.cos(0), np.sin(0), 0]))
+        # Demo circle (removed when VLA sends commands)
+        self.demo = Circle(color=BLUE, fill_opacity=0.7)
+        self.add(self.demo)
 
-        self.text = Text("Manim + Camera", font_size=48, color=WHITE)
-        self.text.to_edge(UP)
+    def process_vla_commands(self):
+        """Check queue for VLA commands"""
+        try:
+            while not self.command_queue.empty():
+                cmd = self.command_queue.get_nowait()
+                self.handle_command(cmd)
+        except queue.Empty:
+            pass
 
-        # Add objects without animation for static rendering
-        self.add(self.circle, self.square, self.text)
+    def handle_command(self, cmd):
+        """Execute VLA command to update scene"""
+        cmd_type = cmd.get('type')
 
-    def update_scene(self, dt):
-        """Update the scene for animation"""
-        # Rotate circle
-        self.circle.rotate(0.02)
-        # Orbit square around center
-        angle = self.time * 0.5
-        self.square.move_to(2 * np.array([np.cos(angle), np.sin(angle), 0]))
-        self.square.rotate(0.03)
+        if cmd_type == 'add_diagram':
+            # Remove old
+            if self.current_diagram:
+                self.remove(self.current_diagram)
+
+            # Create new
+            content = cmd.get('content', 'circle')
+            self.current_diagram = self.create_diagram(content)
+            self.add(self.current_diagram)
+
+            # Update status
+            self.status_text.become(Text(f"VLA: {content}", font_size=36, color=WHITE).to_edge(UP))
+
+        elif cmd_type == 'clear':
+            if self.current_diagram:
+                self.remove(self.current_diagram)
+                self.current_diagram = None
+            self.status_text.become(Text("Cleared", font_size=36, color=WHITE).to_edge(UP))
+
+        elif cmd_type == 'update_text':
+            text = cmd.get('text', 'Speaking...')
+            self.status_text.become(Text(text, font_size=36, color=WHITE).to_edge(UP))
+
+    def create_diagram(self, diagram_type):
+        """Create diagram based on VLA output"""
+        if diagram_type == 'circle':
+            return Circle(color=RED, fill_opacity=0.7).scale(2)
+        elif diagram_type == 'square':
+            return Square(color=GREEN, fill_opacity=0.7).scale(2)
+        else:
+            return Text(diagram_type, font_size=48, color=BLUE)
+
+    def animate_demo(self, dt):
+        """Demo animation"""
+        self.time_val += dt
+        if self.demo in self.mobjects:
+            self.demo.rotate(0.03)
 
 
-class ManimCameraApp:
-    """Application that overlays Manim animations on camera feed"""
+class SharedState:
+    """Thread-safe state shared between threads"""
 
     def __init__(self):
-        self.cap = None
-        self.manim_scene = None
-        self.running = False
-        self.manim_frame = None
         self.lock = threading.Lock()
-        self.fps = 0
-        self.frame_times = []
-
-    def setup_camera(self):
-        """Initialize camera capture"""
-        self.cap = cv2.VideoCapture(0)
-        if not self.cap.isOpened():
-            raise RuntimeError("Could not open camera")
-
-        # Get camera dimensions
-        self.cam_width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        self.cam_height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        print(f"Camera resolution: {self.cam_width}x{self.cam_height}")
-
-    def setup_manim(self):
-        """Initialize ManimGL scene"""
-        try:
-            # ManimGL Scene - OpenGL accelerated!
-            self.manim_scene = RealtimeManimScene()
-            # Manually call construct to set up the scene
-            self.manim_scene.construct()
-            self.frame_count = 0
-            print("ManimGL scene initialized (OpenGL accelerated)")
-        except Exception as e:
-            print(f"Error initializing ManimGL: {e}")
-            import traceback
-            traceback.print_exc()
-            print("Running without Manim overlay")
-            self.manim_scene = None
-
-    def get_manim_frame(self):
-        """Get the current Manim frame as a numpy array"""
-        if self.manim_scene is None:
-            return None
-
-        try:
-            # Update the scene time at 60 FPS
-            if hasattr(self.manim_scene, 'update_scene'):
-                self.manim_scene.update_scene(1/60)
-
-            # Get frame from ManimGL camera (OpenGL accelerated!)
-            frame = self.manim_scene.camera.get_image()
-
-            # Resize frame to match camera if needed
-            if frame.shape[:2] != (self.cam_height, self.cam_width):
-                frame = cv2.resize(frame, (self.cam_width, self.cam_height))
-
-            # Debug: print frame info on first frame
-            if self.frame_count == 0:
-                print(f"Manim frame shape: {frame.shape}, dtype: {frame.dtype}")
-                print(f"Manim frame min: {frame.min()}, max: {frame.max()}")
-                print(f"Manim frame mean: {frame.mean()}")
-
-                # Save the raw frame to see what Manim is producing
-                cv2.imwrite("debug_manim_frame.png", cv2.cvtColor(frame[:,:,:3], cv2.COLOR_RGB2BGR))
-                print("Saved debug_manim_frame.png - check this file!")
-
-            # Convert to uint8 if needed
-            if frame.dtype != np.uint8:
-                frame = (frame * 255).astype(np.uint8) if frame.max() <= 1.0 else frame.astype(np.uint8)
-
-            # Handle both RGB and RGBA frames
-            if len(frame.shape) == 3:
-                if frame.shape[2] == 4:
-                    # Frame already has alpha, but we need to replace it
-                    # Extract RGB only
-                    rgb = frame[:, :, :3]
-                elif frame.shape[2] == 3:
-                    rgb = frame
-                else:
-                    return None
-
-                # Create alpha channel based on brightness
-                # Make black areas (background) transparent, keep colored areas visible
-                gray = np.mean(rgb, axis=2)
-
-                # Debug on first frame
-                if self.frame_count == 0:
-                    print(f"Gray values - min: {gray.min()}, max: {gray.max()}, mean: {gray.mean()}")
-                    print(f"Non-black pixels (>10): {np.count_nonzero(gray > 10)}")
-
-                alpha = np.clip((gray - 5) * 3, 0, 200).astype(np.uint8)
-
-                if self.frame_count == 0:
-                    print(f"Calculated alpha - min: {alpha.min()}, max: {alpha.max()}, mean: {alpha.mean()}")
-                    print(f"Visible pixels (alpha > 50): {np.count_nonzero(alpha > 50)}")
-
-                # Combine RGB with our new alpha
-                frame = np.dstack([rgb, alpha])
-
-            self.frame_count += 1
-            return frame
-
-        except Exception as e:
-            print(f"Error getting Manim frame: {e}")
-            import traceback
-            traceback.print_exc()
-            return None
-
-    def overlay_frames(self, camera_frame, manim_frame):
-        """Overlay Manim frame on camera frame with transparency"""
-        if manim_frame is None:
-            return camera_frame
-
-        # Manim frame is RGBA format (RGB + alpha channel)
-        if len(manim_frame.shape) == 3 and manim_frame.shape[2] == 4:
-            # Split RGBA into RGB and alpha
-            rgb = manim_frame[:, :, :3]
-            alpha = manim_frame[:, :, 3]
-
-            # Debug: print alpha info on first overlay
-            if not hasattr(self, '_overlay_debug_done'):
-                print(f"Alpha channel - min: {alpha.min()}, max: {alpha.max()}, mean: {alpha.mean()}")
-                print(f"Non-zero alpha pixels: {np.count_nonzero(alpha)}")
-                self._overlay_debug_done = True
-
-            # Convert RGB to BGR for OpenCV
-            manim_bgr = cv2.cvtColor(rgb.astype(np.uint8), cv2.COLOR_RGB2BGR)
-
-            # Normalize alpha to 0-1 range
-            alpha_float = alpha.astype(float) / 255.0
-            alpha_float = np.stack([alpha_float] * 3, axis=2)
-
-            # Blend frames
-            blended = (camera_frame * (1 - alpha_float) + manim_bgr * alpha_float).astype(np.uint8)
-            return blended
-
-        return camera_frame
-
-    def run(self):
-        """Main application loop"""
-        self.setup_camera()
-        self.setup_manim()
-
-        cv2.namedWindow("Manim Camera", cv2.WINDOW_NORMAL)
-        cv2.resizeWindow("Manim Camera", 1280, 720)  # Reasonable window size
-
-        print("Press 'q' or 'ESC' to exit")
-        print("Press 's' to toggle Manim overlay")
-
-        show_overlay = True
+        self.manim_frame = None
+        self.manim_alpha = None
         self.running = True
-        import time
+        self.manim_fps = 0
 
-        try:
-            while self.running:
-                frame_start = time.time()
 
-                ret, camera_frame = self.cap.read()
+def manim_render_thread(shared_state, command_queue, width, height):
+    """Background: Render ManimGL frames"""
+    print("[Manim] Starting...")
 
-                if not ret:
-                    print("Error: Could not read frame")
-                    break
+    scene = DynamicManimScene(command_queue)
+    scene.construct()
 
-                # Get Manim overlay
-                if show_overlay and self.manim_scene:
-                    manim_frame = self.get_manim_frame()
-                    display_frame = self.overlay_frames(camera_frame, manim_frame)
-                else:
-                    display_frame = camera_frame
+    frame_times = []
 
-                # Calculate and display FPS
-                frame_end = time.time()
-                frame_time = frame_end - frame_start
-                self.frame_times.append(frame_time)
-                if len(self.frame_times) > 30:
-                    self.frame_times.pop(0)
-                avg_frame_time = sum(self.frame_times) / len(self.frame_times)
-                fps = 1.0 / avg_frame_time if avg_frame_time > 0 else 0
+    while shared_state.running:
+        frame_start = time.time()
 
-                # Draw FPS on frame
-                cv2.putText(display_frame, f"FPS: {fps:.1f}", (10, 30),
-                           cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+        # Process VLA commands and animate
+        scene.process_vla_commands()
+        scene.animate_demo(1/60)
 
-                # Display
-                cv2.imshow("Manim Camera", display_frame)
+        # Render
+        scene.camera.capture(*scene.mobjects)
+        frame_pil = scene.camera.get_image()
+        frame = np.array(frame_pil)
 
-                # Handle keyboard input
-                key = cv2.waitKey(1) & 0xFF
-                if key == ord('q') or key == 27:  # q or ESC
-                    break
-                elif key == ord('s'):  # Toggle overlay
-                    show_overlay = not show_overlay
-                    print(f"Overlay: {'ON' if show_overlay else 'OFF'}")
+        # Process
+        if frame.shape[:2] != (height, width):
+            frame = cv2.resize(frame, (width, height))
+        if frame.shape[2] == 4:
+            frame = cv2.cvtColor(frame, cv2.COLOR_RGBA2RGB)
 
-        finally:
-            self.cleanup()
+        # Alpha (transparent background, opaque shapes)
+        gray = np.mean(frame, axis=2)
+        alpha = np.clip((gray - 5) * 3, 0, 255).astype(np.uint8)
 
-    def cleanup(self):
-        """Clean up resources"""
-        self.running = False
-        if self.cap:
-            self.cap.release()
-        cv2.destroyAllWindows()
-        print("Cleanup complete")
+        # BGR for OpenCV
+        frame_bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+
+        # Update shared
+        with shared_state.lock:
+            shared_state.manim_frame = frame_bgr
+            shared_state.manim_alpha = alpha
+
+        # FPS
+        frame_time = time.time() - frame_start
+        frame_times.append(frame_time)
+        if len(frame_times) > 30:
+            frame_times.pop(0)
+        shared_state.manim_fps = 1.0 / (sum(frame_times) / len(frame_times))
+
+    print("[Manim] Stopped")
+
+
+def vla_processing_thread(command_queue, shared_state):
+    """Background: VLA processing (stub - plug in your model)"""
+    print("[VLA] Starting (stub mode)...")
+
+    frame_count = 0
+
+    while shared_state.running:
+        time.sleep(3)  # Process every 3 seconds
+
+        frame_count += 1
+
+        # TODO: Capture frame, send to VLA
+        # frame = capture_latest_camera_frame()
+        # vla_output = your_vla_model(frame)
+        # command = parse_vla_output(vla_output)
+
+        # STUB: Demo commands
+        if frame_count % 3 == 0:
+            command_queue.put({'type': 'add_diagram', 'content': 'circle'})
+        elif frame_count % 3 == 1:
+            command_queue.put({'type': 'add_diagram', 'content': 'square'})
+        else:
+            command_queue.put({'type': 'update_text', 'text': 'VLA processing...'})
+
+        print(f"[VLA] Sent command (frame {frame_count})")
+
+    print("[VLA] Stopped")
 
 
 def main():
-    app = ManimCameraApp()
-    app.run()
+    """Main: Camera (60 FPS) + Display"""
+    # Camera
+    cap = cv2.VideoCapture(0)
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    print(f"[Main] Camera: {width}x{height}")
+
+    # Shared state & command queue
+    shared = SharedState()
+    command_queue = queue.Queue()
+
+    # Start threads
+    manim_thread = threading.Thread(
+        target=manim_render_thread,
+        args=(shared, command_queue, width, height),
+        daemon=True
+    )
+    manim_thread.start()
+
+    vla_thread = threading.Thread(
+        target=vla_processing_thread,
+        args=(command_queue, shared),
+        daemon=True
+    )
+    vla_thread.start()
+
+    print("[Main] Started background threads")
+
+    # Window
+    cv2.namedWindow("VLA + Manim Overlay", cv2.WINDOW_NORMAL)
+    cv2.resizeWindow("VLA + Manim Overlay", 1280, 720)
+
+    print("\nControls:")
+    print("  's' - toggle overlay")
+    print("  'c' - add circle (manual)")
+    print("  'q' - quit\n")
+
+    show_overlay = True
+    frame_times = []
+
+    while True:
+        frame_start = time.time()
+
+        # CAMERA (60 FPS)
+        ret, camera_frame = cap.read()
+        if not ret:
+            break
+
+        # OVERLAY
+        if show_overlay:
+            with shared.lock:
+                manim_frame = shared.manim_frame
+                manim_alpha = shared.manim_alpha
+
+            if manim_frame is not None:
+                alpha_float = manim_alpha.astype(float) / 255.0
+                alpha_float = np.stack([alpha_float] * 3, axis=2)
+                display_frame = (camera_frame * (1 - alpha_float) + manim_frame * alpha_float).astype(np.uint8)
+            else:
+                display_frame = camera_frame
+        else:
+            display_frame = camera_frame
+
+        # FPS
+        camera_fps = 1.0 / (sum(frame_times) / len(frame_times)) if frame_times else 0
+        frame_times.append(time.time() - frame_start)
+        if len(frame_times) > 30:
+            frame_times.pop(0)
+
+        # Info overlay
+        cv2.putText(display_frame, f"Camera: {camera_fps:.1f} FPS", (10, 30),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+        cv2.putText(display_frame, f"Manim: {shared.manim_fps:.1f} FPS", (10, 60),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+        cv2.putText(display_frame, f"Overlay: {'ON' if show_overlay else 'OFF'}", (10, 90),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+
+        cv2.imshow("VLA + Manim Overlay", display_frame)
+
+        # Keys
+        key = cv2.waitKey(1) & 0xFF
+        if key == ord('q'):
+            break
+        elif key == ord('s'):
+            show_overlay = not show_overlay
+        elif key == ord('c'):
+            command_queue.put({'type': 'add_diagram', 'content': 'circle'})
+            print("[Main] Manual command: add circle")
+
+    shared.running = False
+    cap.release()
+    cv2.destroyAllWindows()
+    print("\n[Main] Shutting down...")
 
 
 if __name__ == "__main__":
