@@ -1,95 +1,59 @@
-from manim import *
-import random
+from manimlib import *
 
-class SystemInputOutput(Scene):
+class OpeningManimExample(Scene):
     def construct(self):
-        # create a grid of balls
-        rows, cols = 5, 8
-        ball_grid = VGroup()
-        balls = []
-        
-        for i in range(rows):
-            row = []
-            for j in range(cols):
-                ball = Circle(radius=0.25, color=GREY, fill_opacity=0.8)
-                ball.move_to(np.array([j * 0.8 - 2.8, i * 0.8 - 1.6, 0]))
-                ball_grid.add(ball)
-                row.append(ball)
-            balls.append(row)
-        
-        # title
-        title = Text("system of inputs & outputs", font_size=32).to_edge(UP)
-        
-        self.play(Write(title))
-        self.play(FadeIn(ball_grid, lag_ratio=0.05))
-        self.wait()
-        
-        # randomly select which balls are "active" (inputs/outputs)
-        active_balls = []
-        for _ in range(12):
-            i, j = random.randint(0, rows-1), random.randint(0, cols-1)
-            if balls[i][j] not in active_balls:
-                active_balls.append(balls[i][j])
-        
-        # animate the active balls lighting up and elevating
-        light_up_anims = []
-        for ball in active_balls:
-            light_up_anims.extend([
-                ball.animate.set_color(YELLOW).set_fill(opacity=1),
-                ball.animate.shift(UP * 0.4)
-            ])
-        
-        self.play(
-            *light_up_anims,
-            run_time=1.5,
-            lag_ratio=0.1
+        intro_words = Text("""
+            The original motivation for manim was to
+            better illustrate mathematical functions
+            as transformations.
+        """)
+        intro_words.to_edge(UP)
+
+        self.play(Write(intro_words))
+        self.wait(2)
+
+        # Linear transform
+        grid = NumberPlane((-10, 10), (-5, 5))
+        matrix = [[1, 1], [0, 1]]
+        linear_transform_words = VGroup(
+            Text("This is what the matrix"),
+            IntegerMatrix(matrix, include_background_rectangle=True),
+            Text("looks like")
         )
-        
-        # add glow effect to active balls
-        glows = VGroup()
-        for ball in active_balls:
-            glow = Circle(radius=0.35, color=YELLOW, fill_opacity=0.3, stroke_width=0)
-            glow.move_to(ball.get_center())
-            glows.add(glow)
-        
-        self.play(FadeIn(glows))
-        
-        # pulse animation
+        linear_transform_words.arrange(RIGHT)
+        linear_transform_words.to_edge(UP)
+        linear_transform_words.set_stroke(BLACK, 10, background=True)
+
         self.play(
-            *[glow.animate.scale(1.3).set_opacity(0.1) for glow in glows],
-            *[ball.animate.set_fill(opacity=1) for ball in active_balls],
-            rate_func=there_and_back,
-            run_time=1.5
+            ShowCreation(grid),
+            FadeTransform(intro_words, linear_transform_words)
         )
-        
         self.wait()
-        
-        # show connections between some active balls
-        if len(active_balls) >= 4:
-            connections = VGroup()
-            pairs = [
-                (active_balls[0], active_balls[2]),
-                (active_balls[1], active_balls[3]),
-                (active_balls[2], active_balls[5]) if len(active_balls) > 5 else (active_balls[0], active_balls[1]),
-            ]
-            
-            for ball1, ball2 in pairs:
-                line = Line(
-                    ball1.get_center(),
-                    ball2.get_center(),
-                    color=BLUE,
-                    stroke_width=2,
-                    stroke_opacity=0.6
-                )
-                connections.add(line)
-            
-            self.play(Create(connections), run_time=1)
-            
-            # pulse the connections
-            self.play(
-                connections.animate.set_stroke(opacity=1, width=4),
-                rate_func=there_and_back,
-                run_time=1
-            )
-        
+        self.play(grid.animate.apply_matrix(matrix), run_time=3)
+        self.wait()
+
+        # Complex map
+        c_grid = ComplexPlane()
+        moving_c_grid = c_grid.copy()
+        moving_c_grid.prepare_for_nonlinear_transform()
+        c_grid.set_stroke(BLUE_E, 1)
+        c_grid.add_coordinate_labels(font_size=24)
+        complex_map_words = TexText("""
+            Or thinking of the plane as $\\mathds{C}$,\\\\
+            this is the map $z \\rightarrow z^2$
+        """)
+        complex_map_words.to_corner(UR)
+        complex_map_words.set_stroke(BLACK, 5, background=True)
+
+        self.play(
+            FadeOut(grid),
+            Write(c_grid, run_time=3),
+            FadeIn(moving_c_grid),
+            FadeTransform(linear_transform_words, complex_map_words),
+        )
+        self.wait()
+        self.play(
+            moving_c_grid.animate.apply_complex_function(lambda z: z**2),
+            run_time=6,
+        )
         self.wait(2)
