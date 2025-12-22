@@ -1,10 +1,9 @@
 import cv2
 import numpy as np
-from manim import Scene, Circle, Square, Text, Create, FadeIn, Rotate, PI, BLUE, RED, WHITE, UP
+from manimlib import Scene, Circle, Square, Text, BLUE, RED, WHITE, UP
 import tempfile
 import os
 import threading
-from example_scenes import BouncingBalls, MathEquations, SpinningShapes
 
 
 class RealtimeManimScene(Scene):
@@ -44,6 +43,8 @@ class ManimCameraApp:
         self.running = False
         self.manim_frame = None
         self.lock = threading.Lock()
+        self.fps = 0
+        self.frame_times = []
 
     def setup_camera(self):
         """Initialize camera capture"""
@@ -57,30 +58,16 @@ class ManimCameraApp:
         print(f"Camera resolution: {self.cam_width}x{self.cam_height}")
 
     def setup_manim(self):
-        """Initialize Manim scene"""
+        """Initialize ManimGL scene"""
         try:
-            from manim import config, tempconfig
-
-            # Configure Manim for preview mode (no file output)
-            with tempconfig({
-                "preview": False,
-                "write_to_movie": False,
-                "save_last_frame": False,
-                "disable_caching": True,
-                "format": None,
-                "pixel_height": self.cam_height,
-                "pixel_width": self.cam_width,
-                "frame_rate": 30,
-            }):
-                self.manim_scene = RealtimeManimScene()
-                # Manually set up the scene
-                self.manim_scene.setup()
-                self.manim_scene.construct()
-
+            # ManimGL Scene - OpenGL accelerated!
+            self.manim_scene = RealtimeManimScene()
+            # Manually call construct to set up the scene
+            self.manim_scene.construct()
             self.frame_count = 0
-            print("Manim scene initialized")
+            print("ManimGL scene initialized (OpenGL accelerated)")
         except Exception as e:
-            print(f"Error initializing Manim: {e}")
+            print(f"Error initializing ManimGL: {e}")
             import traceback
             traceback.print_exc()
             print("Running without Manim overlay")
@@ -92,18 +79,16 @@ class ManimCameraApp:
             return None
 
         try:
-            # Update the scene time
+            # Update the scene time at 60 FPS
             if hasattr(self.manim_scene, 'update_scene'):
-                self.manim_scene.update_scene(1/30)
+                self.manim_scene.update_scene(1/60)
 
-            # Update all mobjects
-            self.manim_scene.update_mobjects(0)
+            # Get frame from ManimGL camera (OpenGL accelerated!)
+            frame = self.manim_scene.camera.get_image()
 
-            # Capture the scene by updating the camera
-            self.manim_scene.renderer.camera.capture_mobjects(self.manim_scene.mobjects)
-
-            # Get the frame from the camera's pixel array (it's a property, not a method)
-            frame = self.manim_scene.renderer.camera.pixel_array
+            # Resize frame to match camera if needed
+            if frame.shape[:2] != (self.cam_height, self.cam_width):
+                frame = cv2.resize(frame, (self.cam_width, self.cam_height))
 
             # Debug: print frame info on first frame
             if self.frame_count == 0:
@@ -200,9 +185,12 @@ class ManimCameraApp:
 
         show_overlay = True
         self.running = True
+        import time
 
         try:
             while self.running:
+                frame_start = time.time()
+
                 ret, camera_frame = self.cap.read()
 
                 if not ret:
@@ -215,6 +203,19 @@ class ManimCameraApp:
                     display_frame = self.overlay_frames(camera_frame, manim_frame)
                 else:
                     display_frame = camera_frame
+
+                # Calculate and display FPS
+                frame_end = time.time()
+                frame_time = frame_end - frame_start
+                self.frame_times.append(frame_time)
+                if len(self.frame_times) > 30:
+                    self.frame_times.pop(0)
+                avg_frame_time = sum(self.frame_times) / len(self.frame_times)
+                fps = 1.0 / avg_frame_time if avg_frame_time > 0 else 0
+
+                # Draw FPS on frame
+                cv2.putText(display_frame, f"FPS: {fps:.1f}", (10, 30),
+                           cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
 
                 # Display
                 cv2.imshow("Manim Camera", display_frame)
