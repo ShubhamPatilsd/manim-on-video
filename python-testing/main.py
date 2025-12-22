@@ -96,14 +96,24 @@ class ManimCameraApp:
             if hasattr(self.manim_scene, 'update_scene'):
                 self.manim_scene.update_scene(1/30)
 
-            # Get the current frame from the renderer
-            frame = self.manim_scene.renderer.get_frame()
+            # Update all mobjects
+            self.manim_scene.update_mobjects(0)
+
+            # Capture the scene by updating the camera
+            self.manim_scene.renderer.camera.capture_mobjects(self.manim_scene.mobjects)
+
+            # Get the frame from the camera's pixel array (it's a property, not a method)
+            frame = self.manim_scene.renderer.camera.pixel_array
 
             # Debug: print frame info on first frame
             if self.frame_count == 0:
                 print(f"Manim frame shape: {frame.shape}, dtype: {frame.dtype}")
                 print(f"Manim frame min: {frame.min()}, max: {frame.max()}")
                 print(f"Manim frame mean: {frame.mean()}")
+
+                # Save the raw frame to see what Manim is producing
+                cv2.imwrite("debug_manim_frame.png", cv2.cvtColor(frame[:,:,:3], cv2.COLOR_RGB2BGR))
+                print("Saved debug_manim_frame.png - check this file!")
 
             # Convert to uint8 if needed
             if frame.dtype != np.uint8:
@@ -182,8 +192,8 @@ class ManimCameraApp:
         self.setup_camera()
         self.setup_manim()
 
-        cv2.namedWindow("Manim Camera", cv2.WND_PROP_FULLSCREEN)
-        cv2.setWindowProperty("Manim Camera", cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+        cv2.namedWindow("Manim Camera", cv2.WINDOW_NORMAL)
+        cv2.resizeWindow("Manim Camera", 1280, 720)  # Reasonable window size
 
         print("Press 'q' or 'ESC' to exit")
         print("Press 's' to toggle Manim overlay")
