@@ -11,4 +11,5 @@ dependencies = [
     "setuptools>=80.9.0",
     "moderngl>=5.8.0",
     "pygame>=2.5.0",
+    "manim>=0.19.1",
 ]
